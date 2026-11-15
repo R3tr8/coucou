@@ -39,8 +39,10 @@ final class HookServer: @unchecked Sendable {
     private let connectionLock = NSLock()
     private var connectionCount = 0
     private var pendingApprovalFD: Int32 = -1         // held open while user decides
+    private var pendingApprovalID: String? = nil      // coucou_request_id of the pending approval — identity, not the fd number
     private var approvalFDSource: (any DispatchSourceRead)? = nil  // monitors pendingApprovalFD
     private var pendingQuestionFD: Int32 = -1         // held open while user answers AskUserQuestion
+    private var pendingQuestionID: String? = nil      // coucou_request_id of the pending question
     private var questionFDSource: (any DispatchSourceRead)? = nil  // monitors pendingQuestionFD
     private var questionPillId: String = ""           // pill that owns the pending question
     private var focusBeforeQuestion: String? = nil    // saved focus to restore after question
@@ -65,6 +67,7 @@ final class HookServer: @unchecked Sendable {
         // Never close the fd here directly — Apple requires it to happen in the cancel handler.
         cancelApprovalFDSource()
         pendingApprovalFD = -1
+        pendingApprovalID = nil
         let state = AppState.shared
         let pillId = state.pendingApproval?.pillId ?? "integration_claude"
         state.pendingApproval = nil
@@ -97,6 +100,7 @@ final class HookServer: @unchecked Sendable {
     private func dismissQuestionCard(note: String) {
         cancelQuestionFDSource()
         pendingQuestionFD = -1
+        pendingQuestionID = nil
         let state = AppState.shared
         let pillId = questionPillId
         state.pendingQuestion = nil
@@ -122,13 +126,17 @@ final class HookServer: @unchecked Sendable {
 
     /// Called by QuestionView. Sends answers JSON and cleans up.
     @MainActor
-    func sendQuestionAnswers(_ answers: [String: Any]) {
+    func sendQuestionAnswers(_ answers: [String: Any], requestId: String) {
+        // The card may belong to a request that has since been displaced: never write to the new one.
+        guard RequestIdentity.isCurrent(pending: pendingQuestionID, presented: requestId) else {
+            nbLog("Ignored stale question answer")
+            return
+        }
         let fd = pendingQuestionFD
         pendingQuestionFD = -1
         let source = questionFDSource
         questionFDSource = nil
-        if fd >= 0, let data = try? JSONSerialization.data(withJSONObject: ["permissionDecision": "answer", "answers": answers], options: .withoutEscapingSlashes),
-           let json = String(data: data, encoding: .utf8) {
+        if fd >= 0, let json = RequestIdentity.responseLine(decision: "answer", requestId: requestId, answers: answers) {
             Task.detached { [weak self] in
                 self?.sendLine(fd: fd, text: json)
                 DispatchQueue.main.async { source?.cancel() }
@@ -146,6 +154,7 @@ final class HookServer: @unchecked Sendable {
         guard pendingQuestionFD >= 0 else { return }
         let fd = pendingQuestionFD
         pendingQuestionFD = -1
+        pendingQuestionID = nil
         let source = questionFDSource
         questionFDSource = nil
         AppState.shared.pendingQuestion = nil
@@ -157,7 +166,11 @@ final class HookServer: @unchecked Sendable {
 
     /// Called by QuestionView "Reply in terminal" button.
     @MainActor
-    func sendQuestionAsk() {
+    func sendQuestionAsk(requestId: String) {
+        guard RequestIdentity.isCurrent(pending: pendingQuestionID, presented: requestId) else {
+            nbLog("Ignored stale question reply-in-terminal")
+            return
+        }
         let fd = pendingQuestionFD
         pendingQuestionFD = -1
         let source = questionFDSource
@@ -654,6 +667,15 @@ final class HookServer: @unchecked Sendable {
 
         let command = toolInput["command"] as? String ?? tool
 
+        // No request id (outdated nb-hook.py, malformed payload): fail closed.
+        guard let requestId = RequestIdentity.extract(from: payload) else {
+            Task.detached { [weak self] in
+                self?.sendLine(fd: fd, text: #"{"permissionDecision":"ask"}"#)
+                close(fd)
+            }
+            return
+        }
+
         if pendingApprovalFD >= 0 {
             // Displace the previous request: write "ask" then cancel its source.
             // The cancel handler closes the old fd — never close it directly.
@@ -667,12 +689,14 @@ final class HookServer: @unchecked Sendable {
             }
         }
         pendingApprovalFD = fd
+        pendingApprovalID = requestId
         activeSessionId = sessionId
 
         upsertWorkspaceTask(id: pillId, projectName: projectName, cwd: cwd)
         state.updateTask(id: pillId, state: .approval)
         state.pendingApproval = ApprovalInfo(sessionId: sessionId, tool: tool,
-                                              command: command, inputKey: inputKey, pillId: pillId)
+                                              command: command, inputKey: inputKey, pillId: pillId,
+                                              requestId: requestId)
         state.isPinned = true
         SoundEngine.shared.play("approval")
 
@@ -687,7 +711,7 @@ final class HookServer: @unchecked Sendable {
         let capturedPillId = pillId
         let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: .main)
         source.setEventHandler { [weak self] in
-            guard let self, self.pendingApprovalFD == fd else { return }
+            guard let self, self.pendingApprovalID == requestId else { return }
             let note: String
             switch capturedPillId {
             case "agent_cursor": note = "Handled in Cursor."
@@ -702,9 +726,8 @@ final class HookServer: @unchecked Sendable {
 
         // 115s safety timeout — show a note and cancel without sending a decision.
         // nb-hook reads EOF from the cancel handler's close and exits; Claude Code / Codex re-asks.
-        let captured = fd
         DispatchQueue.main.asyncAfter(deadline: .now() + 115) { [weak self] in
-            guard let self, self.pendingApprovalFD == captured else { return }
+            guard let self, self.pendingApprovalID == requestId else { return }
             let note: String
             switch capturedPillId {
             case "agent_cursor": note = "Still waiting in Cursor."
@@ -717,21 +740,26 @@ final class HookServer: @unchecked Sendable {
 
     /// Called by ApprovalView buttons. Writes the decision to the waiting nb-hook and cleans up.
     @MainActor
-    func sendApprovalDecision(_ decision: String) {
+    func sendApprovalDecision(_ decision: String, requestId: String) {
+        // The card may belong to a request that has since been displaced: never write to the new one.
+        guard RequestIdentity.isCurrent(pending: pendingApprovalID, presented: requestId) else {
+            nbLog("Ignored stale approval decision")
+            return
+        }
         let fd = pendingApprovalFD
         pendingApprovalFD = -1
+        pendingApprovalID = nil
         // Capture source before nulling — we send the decision first, then cancel the source.
         // The cancel handler closes the fd; never close it directly.
         let source = approvalFDSource
         approvalFDSource = nil
 
-        let json: String
+        let verdict: String
         switch decision {
-        case "allow":  json = #"{"permissionDecision":"allow"}"#
-        case "always": json = #"{"permissionDecision":"always"}"#
-        case "ask":    json = #"{"permissionDecision":"ask"}"#
-        default:       json = #"{"permissionDecision":"deny"}"#
+        case "allow", "always", "ask": verdict = decision
+        default:                       verdict = "deny"
         }
+        let json = RequestIdentity.responseLine(decision: verdict, requestId: requestId) ?? #"{"permissionDecision":"ask"}"#
 
         if fd >= 0 {
             Task.detached { [weak self] in
@@ -795,13 +823,16 @@ final class HookServer: @unchecked Sendable {
             isCodex: isCodexRequest,
             isCursorEditor: isCursorEditor,
             isVSCodeEditor: isVSCodeEditor,
-            terminalRepliesEnabled: NotchInteractionPolicy.terminalRepliesEnabled()) else {
+            terminalRepliesEnabled: NotchInteractionPolicy.terminalRepliesEnabled()),
+            let requestId = RequestIdentity.extract(from: payload) else {
             Task.detached { [weak self] in
                 self?.sendLine(fd: fd, text: #"{"permissionDecision":"ask"}"#)
                 close(fd)
             }
             return
         }
+        var parsed = parsed
+        parsed.requestId = requestId
 
         // Displace any previous question waiting for an answer.
         if pendingQuestionFD >= 0 {
@@ -814,6 +845,7 @@ final class HookServer: @unchecked Sendable {
             }
         }
         pendingQuestionFD = fd
+        pendingQuestionID = requestId
         activeSessionId = sessionId
         questionPillId = pillId
 
@@ -829,16 +861,15 @@ final class HookServer: @unchecked Sendable {
 
         let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: .main)
         source.setEventHandler { [weak self] in
-            guard let self, self.pendingQuestionFD == fd else { return }
+            guard let self, self.pendingQuestionID == requestId else { return }
             self.dismissQuestionCard(note: "")
         }
         source.setCancelHandler { close(fd) }
         source.resume()
         questionFDSource = source
 
-        let captured = fd
         DispatchQueue.main.asyncAfter(deadline: .now() + 120) { [weak self] in
-            guard let self, self.pendingQuestionFD == captured else { return }
+            guard let self, self.pendingQuestionID == requestId else { return }
             // Send "ask" so nb-hook exits cleanly; Claude Code re-asks in terminal.
             let askFD = self.pendingQuestionFD
             self.pendingQuestionFD = -1
@@ -1837,7 +1868,7 @@ private let nbHookPythonGitHub = """
 #!/usr/bin/env python3
 # nb-hook.py — Coucou hook relay for Claude Code and third-party agents (GitHub version)
 # Reads JSON from stdin, forwards to Coucou via Unix socket, translates response.
-import sys, json, os, socket
+import sys, json, os, socket, uuid
 
 def normalize_event(name):
     mapping = {
@@ -1931,6 +1962,9 @@ def main():
         if tool != 'AskUserQuestion':
             return  # Not an AskUserQuestion invocation — exit cleanly (no output)
         payload['coucou_kind'] = 'ask_user_question'
+        # Request identity: the app echoes this id; a missing or different id means "ask".
+        request_id = str(uuid.uuid4())
+        payload['coucou_request_id'] = request_id
         env = os.environ
         payload.setdefault('term_program', env.get('TERM_PROGRAM', ''))
         payload.setdefault('iterm_session_id', env.get('ITERM_SESSION_ID', ''))
@@ -1960,7 +1994,7 @@ def main():
             if response:
                 try:
                     resp_obj = json.loads(response)
-                    decision = resp_obj.get('permissionDecision', '')
+                    decision = resp_obj.get('permissionDecision', '') if resp_obj.get('request_id') == request_id else ''
                 except Exception:
                     decision = ''
                 if decision == 'answer':
@@ -2019,6 +2053,9 @@ def main():
     # socket_path is already defined above
 
     if event == 'PermissionRequest':
+        # Request identity: the app echoes this id; a missing or different id means "ask".
+        request_id = str(uuid.uuid4())
+        payload['coucou_request_id'] = request_id
         # Block and wait for Coucou's decision (Claude Code allows up to 120s)
         try:
             s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -2038,7 +2075,7 @@ def main():
             if response:
                 try:
                     resp_obj = json.loads(response)
-                    decision = resp_obj.get('permissionDecision', '')
+                    decision = resp_obj.get('permissionDecision', '') if resp_obj.get('request_id') == request_id else ''
                 except Exception:
                     decision = ''
                 if decision == 'allow':
@@ -2104,7 +2141,7 @@ private let nbHookPythonAppStore = """
 #!/usr/bin/env python3
 # nb-hook.py — Coucou (App Store) hook relay for Claude Code and third-party agents
 # Socket lives inside the sandboxed container; script runs outside the sandbox.
-import sys, json, os, socket
+import sys, json, os, socket, uuid
 
 def normalize_event(name):
     mapping = {
@@ -2198,6 +2235,9 @@ def main():
         if tool != 'AskUserQuestion':
             return  # Not an AskUserQuestion invocation — exit cleanly (no output)
         payload['coucou_kind'] = 'ask_user_question'
+        # Request identity: the app echoes this id; a missing or different id means "ask".
+        request_id = str(uuid.uuid4())
+        payload['coucou_request_id'] = request_id
         env = os.environ
         payload.setdefault('term_program', env.get('TERM_PROGRAM', ''))
         payload.setdefault('iterm_session_id', env.get('ITERM_SESSION_ID', ''))
@@ -2227,7 +2267,7 @@ def main():
             if response:
                 try:
                     resp_obj = json.loads(response)
-                    decision = resp_obj.get('permissionDecision', '')
+                    decision = resp_obj.get('permissionDecision', '') if resp_obj.get('request_id') == request_id else ''
                 except Exception:
                     decision = ''
                 if decision == 'answer':
@@ -2285,6 +2325,9 @@ def main():
     # socket_path is already defined above
 
     if event == 'PermissionRequest':
+        # Request identity: the app echoes this id; a missing or different id means "ask".
+        request_id = str(uuid.uuid4())
+        payload['coucou_request_id'] = request_id
         # Block and wait for Coucou's decision (Claude Code allows up to 120s)
         try:
             s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -2304,7 +2347,7 @@ def main():
             if response:
                 try:
                     resp_obj = json.loads(response)
-                    decision = resp_obj.get('permissionDecision', '')
+                    decision = resp_obj.get('permissionDecision', '') if resp_obj.get('request_id') == request_id else ''
                 except Exception:
                     decision = ''
                 if decision == 'allow':

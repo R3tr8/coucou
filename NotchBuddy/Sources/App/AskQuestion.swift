@@ -16,6 +16,8 @@ struct AskQuestionItem: Equatable {
 
 struct AskQuestion: Equatable {
     var questions: [AskQuestionItem]   // 1–4 questions
+    /// coucou_request_id of the hook request this card answers; set by HookServer, "" until then.
+    var requestId: String = ""
 
     // MARK: - Parse from tool_input dict
     // Returns nil if the payload is malformed (fallback → Allow/Deny card).

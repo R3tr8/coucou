@@ -38,6 +38,8 @@ struct ApprovalInfo: Sendable {
     var inputKey: String
     /// Pill that owns this approval: "integration_claude", "agent_cursor", or "agent_codex".
     var pillId: String
+    /// coucou_request_id of the hook request this card answers (see RequestIdentity).
+    var requestId: String = ""
 }
 
 // MARK: - Pill badge (shown on pill edge when non-focused task has an alert)

@@ -263,7 +263,16 @@ struct EmptyStateView: View {
 struct ApprovalView: View {
     @ObservedObject var state: AppState
 
+    @State private var shownAt = Date()
+
     var approval: ApprovalInfo? { state.pendingApproval }
+
+    /// Sends the decision for the request this card displays; ignored during the grace
+    /// period after the card's content changed, so a click aimed at the previous request is dropped.
+    private func decide(_ decision: String) {
+        guard let id = approval?.requestId, RequestIdentity.clickAllowed(shownAt: shownAt) else { return }
+        HookServer.shared.sendApprovalDecision(decision, requestId: id)
+    }
 
     var body: some View {
         ZStack {
@@ -273,15 +282,15 @@ struct ApprovalView: View {
                 CodeBlock(text: approval?.command ?? approval?.tool ?? "…")
                 HStack(spacing: 8) {
                     SecondaryButton("Deny") {
-                        HookServer.shared.sendApprovalDecision("deny")
+                        decide("deny")
                     }
                     PrimaryButton("Allow") {
-                        HookServer.shared.sendApprovalDecision("allow")
+                        decide("allow")
                     }
                     // Codex rejects updatedPermissions, so "Always" is not offered
                     if approval?.pillId != "agent_codex" {
                         SecondaryButton("Always") {
-                            HookServer.shared.sendApprovalDecision("always")
+                            decide("always")
                         }
                     }
                 }
@@ -291,6 +300,8 @@ struct ApprovalView: View {
             .padding(.vertical, 4)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .onAppear { shownAt = Date() }
+        .onChange(of: approval?.requestId) { _, _ in shownAt = Date() }
     }
 }
 
@@ -306,6 +317,8 @@ struct QuestionView: View {
     // Per-question "Other…" mode active
     @State private var showOther: [Bool] = []
     @FocusState private var otherFieldFocused: Bool
+    // When the displayed question last changed — clicks within the grace period are ignored
+    @State private var shownAt = Date()
 
     var question: AskQuestion? { state.pendingQuestion }
 
@@ -332,7 +345,11 @@ struct QuestionView: View {
                                 .font(.system(size: 10))
                                 .foregroundColor(Color(hex: "#6B7079"))
                         }
-                        Button("Reply in terminal") { HookServer.shared.sendQuestionAsk() }
+                        Button("Reply in terminal") {
+                            if RequestIdentity.clickAllowed(shownAt: shownAt) {
+                                HookServer.shared.sendQuestionAsk(requestId: q.requestId)
+                            }
+                        }
                             .buttonStyle(.plain)
                             .font(.system(size: 10))
                             .foregroundColor(Color(hex: "#6B7079"))
@@ -427,8 +444,8 @@ struct QuestionView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .onAppear { resetQuestionState() }
-        .onChange(of: state.pendingQuestion) { _, _ in resetQuestionState() }
+        .onAppear { shownAt = Date(); resetQuestionState() }
+        .onChange(of: state.pendingQuestion) { _, _ in shownAt = Date(); resetQuestionState() }
         .onDisappear { HookServer.shared.releaseQuestionFD() }
     }
 
@@ -475,8 +492,9 @@ struct QuestionView: View {
     }
 
     private func sendAnswers(q: AskQuestion) {
+        guard RequestIdentity.clickAllowed(shownAt: shownAt) else { return }
         let answers = AskQuestion.buildAnswers(questions: q.questions, selections: selections)
-        HookServer.shared.sendQuestionAnswers(answers)
+        HookServer.shared.sendQuestionAnswers(answers, requestId: q.requestId)
     }
 }
 
