@@ -27,6 +27,7 @@ struct SettingsView: View {
         fetchedModels.isEmpty ? Self.fallbackModels : fetchedModels
     }
     @State private var launchAtStartup: Bool = (SMAppService.mainApp.status == .enabled)
+    @AppStorage(NotchInteractionPolicy.terminalRepliesKey) private var repliesFromNotchForTerminal: Bool = false
     @State private var statusMessage: String = ""
     @State private var showDiff: Bool = false
     @State private var pendingHookJSON: String = ""
@@ -381,6 +382,16 @@ struct SettingsView: View {
                     }
                 }
                 #endif
+            }
+            .padding(6)
+        }
+
+        GroupBox("Terminal sessions") {
+            VStack(alignment: .leading, spacing: 6) {
+                Toggle("Reply from the notch for terminal sessions", isOn: $repliesFromNotchForTerminal)
+                Text("Show approval and question cards for Claude Code running in a plain terminal (Ghostty, iTerm…). Off: Claude asks in the terminal. Codex, Cursor and VS Code always use the notch.")
+                    .font(.system(size: 11))
+                    .foregroundColor(.secondary)
             }
             .padding(6)
         }

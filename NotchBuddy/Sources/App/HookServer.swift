@@ -624,7 +624,11 @@ final class HookServer: @unchecked Sendable {
         } else {
             pillId = "integration_claude"
         }
-        guard isCodexRequest || isCursorEditor || isVSCodeEditor else {
+        guard NotchInteractionPolicy.allowsCard(
+            isCodex: isCodexRequest,
+            isCursorEditor: isCursorEditor,
+            isVSCodeEditor: isVSCodeEditor,
+            terminalRepliesEnabled: NotchInteractionPolicy.terminalRepliesEnabled()) else {
             Task.detached { [weak self] in
                 self?.sendLine(fd: fd, text: #"{"permissionDecision":"ask"}"#)
                 close(fd)
@@ -787,7 +791,11 @@ final class HookServer: @unchecked Sendable {
         } else {
             pillId = "integration_claude"
         }
-        guard isCodexRequest || isCursorEditor || isVSCodeEditor else {
+        guard NotchInteractionPolicy.allowsCard(
+            isCodex: isCodexRequest,
+            isCursorEditor: isCursorEditor,
+            isVSCodeEditor: isVSCodeEditor,
+            terminalRepliesEnabled: NotchInteractionPolicy.terminalRepliesEnabled()) else {
             Task.detached { [weak self] in
                 self?.sendLine(fd: fd, text: #"{"permissionDecision":"ask"}"#)
                 close(fd)
