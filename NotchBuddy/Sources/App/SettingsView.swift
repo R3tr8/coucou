@@ -1500,6 +1500,9 @@ struct SettingsView: View {
                     Text(String(localized: "integrations.github.token-hint"))
                         .font(.system(size: 10))
                         .foregroundColor(Color(hex: "#8E939C"))
+                    Text(String(localized: "integrations.github.token-hint-org"))
+                        .font(.system(size: 10))
+                        .foregroundColor(Color(hex: "#8E939C"))
                 }
 
                 // Stripe

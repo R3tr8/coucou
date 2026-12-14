@@ -150,13 +150,24 @@ final class GithubPoller: @unchecked Sendable {
                     self.finishPulse(hasPending: false); return
                 }
             }
-            guard let pulse = GitHubPulse.parse(data) else {
+            guard var pulse = GitHubPulse.parse(data) else {
                 self.finishPulse(hasPending: false); return
             }
+            // Second, read-only request: open PRs by others, one aliased search per owner.
+            // It needs the org list from the first response, hence two requests.
+            self.fetchTeamPRs(token: token, pulse: &pulse)
+            let fetched = pulse
             DispatchQueue.main.async {
+                var pulse = fetched
                 // Discard stale response if token changed while request was in flight
                 guard self.tokenGeneration == generation else { return }
                 let old = AppState.shared.githubPulse
+                if !pulse.teamPRsLoaded, let old {
+                    // Team search failed: keep the last known list so the next good poll
+                    // doesn't report every PR as new.
+                    pulse.teamPRs = old.teamPRs
+                    pulse.teamPRsLoaded = old.teamPRsLoaded
+                }
                 let events = GitHubPulse.events(old: old, new: pulse)
                 AppState.shared.githubPulse = pulse
                 // Badge and sound only for the pill in the notch, not when the
@@ -167,6 +178,40 @@ final class GithubPoller: @unchecked Sendable {
             }
             self.finishPulse(hasPending: pulse.hasPending)
         }.resume()
+    }
+
+    /// Synchronous (called on a background queue). Fills `teamPRs` on success; on any failure
+    /// leaves `teamPRsLoaded` false.
+    private func fetchTeamPRs(token: String, pulse: inout GitHubPulse) {
+        let owners = GitHubPulse.teamSearchQualifiers(login: pulse.login, orgs: pulse.orgLogins)
+        guard !owners.isEmpty, let url = URL(string: "https://api.github.com/graphql") else { return }
+        var req = URLRequest(url: url, timeoutInterval: 15)
+        req.httpMethod = "POST"
+        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        guard let body = try? JSONSerialization.data(
+            withJSONObject: ["query": Self.teamPRsQuery(owners: owners)]) else { return }
+        req.httpBody = body
+
+        final class Box: @unchecked Sendable { var data: Data?; var code = 0 }
+        let box = Box()
+        let sem = DispatchSemaphore(value: 0)
+        URLSession.shared.dataTask(with: req) { data, response, _ in
+            box.data = data
+            box.code = (response as? HTTPURLResponse)?.statusCode ?? 0
+            sem.signal()
+        }.resume()
+        guard sem.wait(timeout: .now() + 20) == .success, let data = box.data, box.code == 200 else {
+            nbLog("team PRs HTTP \(box.code)")
+            return
+        }
+        if let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let errors = root["errors"] as? [[String: Any]], !errors.isEmpty {
+            nbLog("team PRs GraphQL errors: \(errors.count)")   // e.g. org SSO not authorised
+        }
+        guard let prs = GitHubPulse.parseTeamPRs(data, excluding: Set(pulse.toReview.map { $0.id })) else { return }
+        pulse.teamPRs = prs
+        pulse.teamPRsLoaded = true
     }
 
     /// Refreshes pulse data immediately if the last fetch is older than maxAge seconds (or absent).
@@ -311,16 +356,19 @@ final class GithubPoller: @unchecked Sendable {
     query {
       viewer {
         login
+        organizations(first: 10) { nodes { login } }
         pullRequests(states: OPEN, first: 20, orderBy: {field: UPDATED_AT, direction: DESC}) {
           nodes {
             number title url isDraft reviewDecision
             repository { nameWithOwner url }
+            reviews(last: 1) { totalCount nodes { author { login } } }
+            comments(last: 1) { totalCount nodes { author { login } } }
             commits(last: 1) {
               nodes { commit { oid statusCheckRollup { state } } }
             }
           }
         }
-        repositories(first: 10, ownerAffiliations: [OWNER], orderBy: {field: PUSHED_AT, direction: DESC}) {
+        repositories(first: 20, ownerAffiliations: [OWNER, ORGANIZATION_MEMBER], orderBy: {field: PUSHED_AT, direction: DESC}) {
           nodes {
             nameWithOwner url isArchived
             defaultBranchRef {
@@ -342,6 +390,23 @@ final class GithubPoller: @unchecked Sendable {
       }
     }
     """
+
+    /// One aliased search per owner (`user:<login>` / `org:<org>`): GitHub search doesn't OR owners.
+    private static func teamPRsQuery(owners: [String]) -> String {
+        let searches = owners.enumerated().map { i, owner in
+            """
+              t\(i): search(query: "is:pr is:open archived:false -author:@me \(owner) sort:updated-desc", type: ISSUE, first: 20) {
+                nodes {
+                  ... on PullRequest {
+                    number title url isDraft
+                    repository { nameWithOwner url }
+                  }
+                }
+              }
+            """
+        }.joined(separator: "\n")
+        return "query {\n\(searches)\n}"
+    }
 
     private static let activityQuery = """
     query {

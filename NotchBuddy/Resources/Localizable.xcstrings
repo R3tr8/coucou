@@ -79022,6 +79022,26 @@
         }
       }
     },
+    "integrations.github.token-hint-org" : {
+      "localizations" : {
+        "ar" : { "stringUnit" : { "state" : "translated", "value" : "يجب أن يملك الرمز الكلاسيكي صلاحيتي repo وread:org، وأن يكون مخوّلاً لـ SSO الخاص بالمؤسسة إذا كان مفعّلاً." } },
+        "bn" : { "stringUnit" : { "state" : "translated", "value" : "ক্লাসিক টোকেনে repo ও read:org স্কোপ থাকতে হবে, আর সংস্থায় SSO চালু থাকলে টোকেনটি সেখানে অনুমোদিত হতে হবে।" } },
+        "de" : { "stringUnit" : { "state" : "translated", "value" : "Das klassische Token braucht die Scopes repo und read:org und muss für das SSO der Organisation autorisiert sein, falls aktiviert." } },
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "The classic token needs the repo and read:org scopes, and must be authorized for the organization’s SSO if it is enabled." } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "El token clásico necesita los scopes repo y read:org, y debe estar autorizado para el SSO de la organización si está activado." } },
+        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Le token classique doit avoir les scopes repo et read:org, et être autorisé pour le SSO de l’organisation s’il est activé." } },
+        "hi" : { "stringUnit" : { "state" : "translated", "value" : "क्लासिक टोकन में repo और read:org स्कोप होने चाहिए, और संगठन में SSO चालू हो तो टोकन को उसके लिए अधिकृत करना होगा।" } },
+        "id" : { "stringUnit" : { "state" : "translated", "value" : "Token klasik harus punya scope repo dan read:org, serta diotorisasi untuk SSO organisasi jika diaktifkan." } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "クラシックトークンには repo と read:org スコープが必要です。組織で SSO が有効な場合は、トークンの SSO 承認も必要です。" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "클래식 토큰에는 repo와 read:org 범위가 필요하며, 조직에서 SSO가 켜져 있다면 해당 SSO에 대해 토큰을 승인해야 합니다." } },
+        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "O token clássico precisa dos escopos repo e read:org e deve estar autorizado para o SSO da organização, se ativado." } },
+        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Классическому токену нужны права repo и read:org; если в организации включён SSO, токен должен быть для него авторизован." } },
+        "th" : { "stringUnit" : { "state" : "translated", "value" : "โทเคนแบบ Classic ต้องมีขอบเขต repo และ read:org และต้องได้รับอนุญาตสำหรับ SSO ขององค์กรหากเปิดใช้งานอยู่" } },
+        "tr" : { "stringUnit" : { "state" : "translated", "value" : "Klasik token’ın repo ve read:org kapsamları olmalı; kuruluşta SSO etkinse token bunun için yetkilendirilmelidir." } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "经典令牌需要 repo 和 read:org 权限；若组织启用了 SSO，还需为其授权该令牌。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "傳統權杖需要 repo 與 read:org 權限；若組織啟用 SSO，還需為其授權此權杖。" } }
+      }
+    },
     "integrations.github.token-hint" : {
       "localizations" : {
         "ar" : {
@@ -108078,6 +108098,26 @@
             "value" : "收件人"
           }
         }
+      }
+    },
+    "Team PRs" : {
+      "localizations" : {
+        "ar" : { "stringUnit" : { "state" : "translated", "value" : "طلبات الآخرين" } },
+        "bn" : { "stringUnit" : { "state" : "translated", "value" : "টিমের PR" } },
+        "de" : { "stringUnit" : { "state" : "translated", "value" : "PRs im Team" } },
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Team PRs" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "PRs del equipo" } },
+        "fr" : { "stringUnit" : { "state" : "translated", "value" : "PRs de l’équipe" } },
+        "hi" : { "stringUnit" : { "state" : "translated", "value" : "टीम के PR" } },
+        "id" : { "stringUnit" : { "state" : "translated", "value" : "PR tim" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "チームの PR" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "팀 PR" } },
+        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "PRs da equipe" } },
+        "ru" : { "stringUnit" : { "state" : "translated", "value" : "PR команды" } },
+        "th" : { "stringUnit" : { "state" : "translated", "value" : "PR ของทีม" } },
+        "tr" : { "stringUnit" : { "state" : "translated", "value" : "Ekip PR’ları" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "团队 PR" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "團隊 PR" } }
       }
     },
     "To review" : {

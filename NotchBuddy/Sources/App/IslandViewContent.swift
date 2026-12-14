@@ -3015,6 +3015,15 @@ struct GitHubPulseCardView: View {
                     value: "\(reviewCount)"
                 ) { onTapSection(.toReview) }
 
+                // Open PRs by others on my repos and orgs
+                let teamCount = pulse.teamPRs.count
+                GitHubStatRow(
+                    icon: "person.2",
+                    iconColor: teamCount > 0 ? "#8AB4F8" : "#6B7079",
+                    label: String(localized: "Team PRs"),
+                    value: "\(teamCount)"
+                ) { onTapSection(.teamPRs) }
+
                 // Default branch CI
                 let mainWorst = mainCIWorst(pulse.mainCI)
                 let (ciIcon, ciIconColor, ciValue): (String, String, String) = {
@@ -3093,6 +3102,7 @@ struct GitHubDetailView: View {
         switch section {
         case .myPRs:    return String(localized: "My PRs")
         case .toReview: return String(localized: "To review")
+        case .teamPRs:  return String(localized: "Team PRs")
         case .mainCI:   return "Default branch CI"
         case .activity: return String(localized: "Activity")
         }
@@ -3102,6 +3112,7 @@ struct GitHubDetailView: View {
         switch section {
         case .myPRs:    return pulse.myPRs
         case .toReview: return pulse.toReview
+        case .teamPRs:  return pulse.teamPRs
         case .mainCI, .activity: return []
         }
     }
