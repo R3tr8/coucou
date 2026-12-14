@@ -106,6 +106,9 @@ jobs:
       - name: Desktop Mochi and gaze tests
         run: bash scripts/test-desktop-mochi.sh
 
+      - name: PixelBot sprite tests
+        run: bash scripts/test-pixel-bot.sh
+
       - name: Test auto-close timing
         run: bash scripts/test-auto-close.sh
 
