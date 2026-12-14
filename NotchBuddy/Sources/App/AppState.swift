@@ -721,7 +721,7 @@ final class AppState: ObservableObject {
     /// Called on main thread after each GitHub pulse poll. Fires badge + sound based on events.
     func handleGitHubEvents(_ events: [GitHubEvent]) {
         guard !events.isEmpty else { return }
-        // Priority: error > question (reviewRequested) > finish (ciPassed)
+        // Priority: error > question (reviewRequested, changes requested) > finish (ciPassed, approved, prOpened)
         var level = 0          // 0 = none, 1 = finish, 2 = question, 3 = error
         var badge: PillBadge?
         var sound: String?
@@ -733,6 +733,14 @@ final class AppState: ObservableObject {
                 if level < 2 { level = 2; badge = .finished; sound = "question" }
             case .ciPassed:
                 if level < 1 { level = 1; badge = .finished; sound = "finish"   }
+            case .prOpened, .prActivity:
+                if level < 1 { level = 1; badge = .finished; sound = "pop"      }
+            case .reviewReceived(_, let state):
+                if state == .changesRequested {
+                    if level < 2 { level = 2; badge = .finished; sound = "question" }
+                } else if level < 1 {
+                    level = 1; badge = .finished; sound = "finish"
+                }
             }
         }
         // Only set badge when the GitHub pill is not currently in focus

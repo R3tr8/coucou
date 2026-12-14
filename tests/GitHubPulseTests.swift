@@ -331,6 +331,146 @@ enum GitHubPulseTests {
             check("new commit on main red → mainFailed", events == [.mainFailed(repo: "a/b")])
         }
 
+        // ── Team PRs / reviews received ───────────────────────────────────────
+        print("GitHubPulse.parseTeamPRs")
+        do {
+            let json: Data = """
+            {"data": {
+              "t0": {"nodes": [
+                {"number": 1, "title": "A", "url": "https://github.com/me/r/pull/1", "isDraft": false,
+                 "repository": {"nameWithOwner": "me/r", "url": "u"}},
+                {"number": 7, "title": "dup of toReview", "url": "https://github.com/o/r/pull/7", "isDraft": false,
+                 "repository": {"nameWithOwner": "o/r", "url": "u"}}]},
+              "t1": {"nodes": [
+                {"number": 1, "title": "A again", "url": "https://github.com/me/r/pull/1", "isDraft": false,
+                 "repository": {"nameWithOwner": "me/r", "url": "u"}},
+                {"number": 2, "title": "B", "url": "https://github.com/org/x/pull/2", "isDraft": true,
+                 "repository": {"nameWithOwner": "org/x", "url": "u"}},
+                {}]}
+            }}
+            """.data(using: .utf8)!
+            let prs = GitHubPulse.parseTeamPRs(json, excluding: ["o/r#7"])
+            check("team PRs parsed, deduped, toReview excluded",
+                  prs?.map { $0.id } == ["me/r#1", "org/x#2"])
+            check("team PRs: no data → nil", GitHubPulse.parseTeamPRs("{}".data(using: .utf8)!, excluding: []) == nil)
+            check("qualifiers: one per owner",
+                  GitHubPulse.teamSearchQualifiers(login: "me", orgs: ["a", "b"]) == ["user:me", "org:a", "org:b"])
+        }
+
+        print("GitHubPulse.parse — orgs and activity")
+        do {
+            let json: Data = """
+            {"data": {"viewer": {"login": "me",
+              "organizations": {"nodes": [{"login": "Backslash-Cloud"}]},
+              "pullRequests": {"nodes": [{"number": 5, "title": "T", "url": "u", "isDraft": false,
+                 "reviewDecision": "CHANGES_REQUESTED",
+                 "repository": {"nameWithOwner": "me/r", "url": "u"},
+                 "reviews": {"totalCount": 2, "nodes": [{"author": {"login": "bob"}}]},
+                 "comments": {"totalCount": 3, "nodes": [{"author": {"login": "me"}}]}}]},
+              "repositories": {"nodes": []}},
+              "reviewRequested": {"nodes": []}}}
+            """.data(using: .utf8)!
+            let pulse = GitHubPulse.parse(json)
+            check("orgLogins parsed", pulse?.orgLogins == ["Backslash-Cloud"])
+            check("review counters", pulse?.myPRs[0].reviewCount == 2 && pulse?.myPRs[0].lastReviewer == "bob")
+            check("comment counters", pulse?.myPRs[0].commentCount == 3 && pulse?.myPRs[0].lastCommenter == "me")
+            check("review decision changesRequested", pulse?.myPRs[0].review == .changesRequested)
+        }
+
+        func team(_ n: Int) -> GitHubPR {
+            GitHubPR(id: "o/r#\(n)", title: "T", url: "", repo: "o/r", number: n,
+                     isDraft: false, ci: .unknown, review: .pending)
+        }
+        func base() -> GitHubPulse {
+            var p = GitHubPulse.parse(emptyJSON)!
+            p.teamPRsLoaded = true
+            return p
+        }
+
+        print("GitHubPulse.events — prOpened")
+        do {
+            var new = base(); new.teamPRs = [team(1)]
+            check("first poll → no prOpened", GitHubPulse.events(old: nil, new: new).isEmpty)
+
+            let old = base()
+            check("new team PR → prOpened", GitHubPulse.events(old: old, new: new) == [.prOpened(prId: "o/r#1")])
+
+            var known = base(); known.teamPRs = [team(1)]
+            check("known team PR → no event", GitHubPulse.events(old: known, new: new).isEmpty)
+
+            // Already in toReview in the same poll: parse excludes it, so teamPRs lacks it.
+            var withReview = base(); withReview.toReview = [team(2)]
+            check("PR in toReview only → reviewRequested, no prOpened",
+                  GitHubPulse.events(old: old, new: withReview) == [.reviewRequested(prId: "o/r#2")])
+
+            // Review request dropped while PR stays open: not a new PR.
+            var wasReview = base(); wasReview.toReview = [team(3)]
+            var nowTeam = base(); nowTeam.teamPRs = [team(3)]
+            check("toReview → teamPRs → no prOpened", GitHubPulse.events(old: wasReview, new: nowTeam).isEmpty)
+
+            // Team search failed on one side: stay silent.
+            var unloaded = base(); unloaded.teamPRsLoaded = false
+            check("old team search not loaded → no prOpened", GitHubPulse.events(old: unloaded, new: new).isEmpty)
+            var newUnloaded = new; newUnloaded.teamPRsLoaded = false
+            check("new team search not loaded → no prOpened", GitHubPulse.events(old: old, new: newUnloaded).isEmpty)
+        }
+
+        print("GitHubPulse.events — reviewReceived")
+        do {
+            func mine(_ review: ReviewState, sha: String? = "s1") -> GitHubPR {
+                GitHubPR(id: "me/r#9", title: "T", url: "", repo: "me/r", number: 9, isDraft: false,
+                         ci: .success, review: review, headSha: sha)
+            }
+            var old = base(); old.myPRs = [mine(.pending)]
+            var new = old; new.myPRs = [mine(.approved)]
+            check("pending → approved", GitHubPulse.events(old: old, new: new)
+                  == [.reviewReceived(prId: "me/r#9", state: .approved)])
+
+            new.myPRs = [mine(.changesRequested, sha: "s2")]
+            // New commit already green also yields ciPassed (existing rule); reviewReceived still fires.
+            check("pending → changesRequested (new commit too)", GitHubPulse.events(old: old, new: new)
+                  .contains(.reviewReceived(prId: "me/r#9", state: .changesRequested)))
+
+            var oldCR = base(); oldCR.myPRs = [mine(.changesRequested)]
+            new.myPRs = [mine(.approved)]
+            check("changesRequested → approved", GitHubPulse.events(old: oldCR, new: new)
+                  == [.reviewReceived(prId: "me/r#9", state: .approved)])
+
+            new.myPRs = [mine(.changesRequested)]
+            check("unchanged decision → no event", GitHubPulse.events(old: oldCR, new: new).isEmpty)
+
+            new.myPRs = [mine(.pending)]
+            check("decision dismissed → no event", GitHubPulse.events(old: oldCR, new: new).isEmpty)
+
+            new.myPRs = [mine(.approved)]
+            check("first poll → no reviewReceived", GitHubPulse.events(old: nil, new: new).isEmpty)
+
+            let fresh = base()
+            check("PR absent from old → no reviewReceived", !GitHubPulse.events(old: fresh, new: new)
+                  .contains { if case .reviewReceived = $0 { return true }; return false })
+        }
+
+        print("GitHubPulse.events — prActivity")
+        do {
+            func mine(reviews: Int, comments: Int, by: String?) -> GitHubPR {
+                var pr = GitHubPR(id: "me/r#9", title: "T", url: "", repo: "me/r", number: 9,
+                                  isDraft: false, ci: .success, review: .pending, headSha: "s")
+                pr.reviewCount = reviews; pr.commentCount = comments
+                pr.lastReviewer = by; pr.lastCommenter = by
+                return pr
+            }
+            var old = base(); old.login = "me"; old.myPRs = [mine(reviews: 0, comments: 0, by: nil)]
+            var new = old
+            new.myPRs = [mine(reviews: 1, comments: 0, by: "bob")]
+            check("new review by someone else → prActivity",
+                  GitHubPulse.events(old: old, new: new) == [.prActivity(prId: "me/r#9")])
+            new.myPRs = [mine(reviews: 0, comments: 1, by: "bob")]
+            check("new comment by someone else → prActivity",
+                  GitHubPulse.events(old: old, new: new) == [.prActivity(prId: "me/r#9")])
+            new.myPRs = [mine(reviews: 0, comments: 1, by: "me")]
+            check("own comment → no event", GitHubPulse.events(old: old, new: new).isEmpty)
+        }
+
         // ── GitHubPulse.isStale ───────────────────────────────────────────────
         print("GitHubPulse.isStale")
         do {
